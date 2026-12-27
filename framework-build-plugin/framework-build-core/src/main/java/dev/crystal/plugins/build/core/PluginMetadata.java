@@ -49,6 +49,32 @@ final class PluginMetadata {
         return classes;
     }
 
+    /** Adds what a carried module offers, extension or not, and is not said already. */
+    void add(PluginMetadata module) {
+        for (String key : List.of("extensions", "offered")) {
+            if (!module.source.has(key)) {
+                continue;
+            }
+            if (!source.has(key)) {
+                source.add(key, new JsonArray());
+            }
+            JsonArray mine = source.getAsJsonArray(key);
+            Set<String> classes = new TreeSet<>();
+            mine.forEach(e -> classes.add(e.getAsJsonObject().get("class").getAsString()));
+            module.source.getAsJsonArray(key).forEach(e -> {
+                if (classes.add(e.getAsJsonObject().get("class").getAsString())) {
+                    mine.add(e);
+                }
+            });
+        }
+    }
+
+    void define(Set<String> roles) {
+        JsonArray defined = new JsonArray();
+        roles.forEach(defined::add);
+        source.add("definesRoles", defined);
+    }
+
     /** Every role implemented by some extension. */
     Set<String> implementedRoles() {
         Set<String> roles = new TreeSet<>();
@@ -99,7 +125,7 @@ final class PluginMetadata {
         out.addProperty("apiVersion", apiVersion);
         out.add("extensions", source.get("extensions"));
         if (source.has("offered")) out.add("offered", source.get("offered"));
-        out.add("definesRoles", source.has("definesRoles") ? source.get("definesRoles") : new JsonArray());
+        out.add("definesRoles", source.get("definesRoles"));
 
         JsonArray apis = new JsonArray();
         for (RoleApi api : roleApis) {

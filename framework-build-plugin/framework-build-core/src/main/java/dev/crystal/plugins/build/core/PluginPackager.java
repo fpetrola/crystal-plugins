@@ -11,11 +11,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 /**
  * Turns a built jar into a plugin: the build-tool agnostic end of the build plugin.
  *
  * <ol>
+ *   <li><b>Carried libraries.</b> What a library that travels in {@code lib/} says of itself (extensions, offers,
+ *       roles) is merged into the plugin's own metadata and indexes: the plugin's jar is all anyone reads.</li>
  *   <li><b>Cross-check.</b> The extensions found in the bytecode must be exactly the ones the annotation
  *       processor indexed; otherwise the processor did not run on the current classes (a stale
  *       incremental build, or another compiler) and the build fails instead of producing a jar that silently
@@ -52,13 +55,19 @@ public final class PluginPackager {
             Set<String> implementations = bytecode.extensions();
             String json = PluginJarFinisher.read(request.jar(), METADATA);
 
-            if (json == null && implementations.isEmpty() && request.library()) {
-                // A library plugin: no extensions, only what the processor would say about its roles.
-                String roles = PluginJarFinisher.read(request.jar(), "META-INF/crystal/roles.idx");
-                List<String> defined = roles == null ? List.of() : roles.lines()
-                        .map(l -> l.replaceFirst("#.*", "").strip()).filter(l -> !l.isEmpty()).sorted().toList();
-                json = "{\n  \"format\": 1,\n  \"extensions\": [],\n  \"definesRoles\": ["
-                        + String.join(", ", defined.stream().map(r -> "\"" + r + "\"").toList()) + "]\n}\n";
+            Map<String, Path> libraries = libraries(request, classpath);
+            List<PluginMetadata> carried = new ArrayList<>();
+            Set<String> roles = lines(PluginJarFinisher.read(request.jar(), RolesIndexCheck.INDEX));
+            for (Path library : libraries.values()) {
+                String said = PluginJarFinisher.read(library, METADATA);
+                if (said != null) {
+                    carried.add(PluginMetadata.parse(said));
+                }
+                roles.addAll(lines(PluginJarFinisher.read(library, RolesIndexCheck.INDEX)));
+            }
+            if (json == null && implementations.isEmpty() && (request.library() || !carried.isEmpty())) {
+                // No extensions of its own: a library plugin, or one that only carries them.
+                json = "{\"format\": 1, \"extensions\": []}";
             }
             if (json == null) {
                 if (implementations.isEmpty()) {
@@ -69,8 +78,14 @@ public final class PluginPackager {
                         + "compiled before the build plugin was added). Rebuild from clean.");
             }
             PluginMetadata metadata = PluginMetadata.parse(json);
-            checkConsistency(metadata.extensionClasses(), implementations);
-            checkIndex(PluginJarFinisher.read(request.jar(), EXTENSIONS_INDEX), metadata.extensionClasses());
+            Set<String> own = metadata.extensionClasses();
+            carried.forEach(module -> own.removeAll(module.extensionClasses()));
+            checkConsistency(own, implementations);
+            Set<String> index = lines(PluginJarFinisher.read(request.jar(), EXTENSIONS_INDEX));
+            checkIndex(index, own);
+            carried.forEach(metadata::add);
+            metadata.define(roles);
+            index.addAll(metadata.extensionClasses());
 
             String version = PluginVersions.toSemVer(request.version());
             List<String> warnings = new ArrayList<>();
@@ -95,14 +110,16 @@ public final class PluginPackager {
             manifest.put("Crystal-Api-Version", apiVersion);
             manifest.put("Crystal-Metadata", METADATA);
 
-            Map<String, Path> libraries = new LinkedHashMap<>();
-            for (ClasspathEntry entry : request.classpath()) {
-                if (entry.library() && Files.isRegularFile(entry.path()) && classpath.plugin(entry).isEmpty()) {
-                    libraries.put("lib/" + entry.artifactId() + "-" + entry.version() + ".jar", entry.path());
-                }
+            Map<String, String> written = new LinkedHashMap<>();
+            written.put(METADATA, metadata.complete(request.pluginId(), version, apiVersion,
+                    roleApis(request, classpath, metadata), dependencies));
+            if (!index.isEmpty()) {
+                written.put(EXTENSIONS_INDEX, String.join("\n", index) + "\n");
             }
-            PluginJarFinisher.finish(request.jar(), manifest, METADATA, metadata.complete(request.pluginId(), version,
-                    apiVersion, roleApis(request, classpath, metadata), dependencies), libraries);
+            if (!roles.isEmpty()) {
+                written.put(RolesIndexCheck.INDEX, String.join("\n", roles) + "\n");
+            }
+            PluginJarFinisher.finish(request.jar(), manifest, written, libraries);
             if (!libraries.isEmpty()) {
                 warnings.add("carries " + libraries.size() + " librar" + (libraries.size() == 1 ? "y" : "ies")
                         + " in lib/: " + String.join(", ", libraries.keySet().stream()
@@ -115,6 +132,24 @@ public final class PluginPackager {
         } catch (IllegalArgumentException | com.google.gson.JsonParseException e) {
             throw new BuildException(e.getMessage(), e);
         }
+    }
+
+    /** What travels in {@code lib/}, by entry name: libraries, and the modules that say they are the plugin itself. */
+    private static Map<String, Path> libraries(PluginBuildRequest request, Classpath classpath) {
+        Map<String, Path> libraries = new LinkedHashMap<>();
+        for (ClasspathEntry entry : request.classpath()) {
+            if (entry.library() && Files.isRegularFile(entry.path())
+                    && classpath.plugin(entry).filter(p -> !p.id().equals(request.pluginId())).isEmpty()) {
+                libraries.put("lib/" + entry.artifactId() + "-" + entry.version() + ".jar", entry.path());
+            }
+        }
+        return libraries;
+    }
+
+    /** The entries of an index file, none if there is no file. */
+    private static Set<String> lines(String index) {
+        return index == null ? new TreeSet<>() : index.lines().map(line -> line.replaceFirst("#.*", "").strip())
+                .filter(line -> !line.isEmpty()).collect(Collectors.toCollection(TreeSet::new));
     }
 
     private static void checkConsistency(Set<String> indexed, Set<String> found) {
@@ -141,16 +176,7 @@ public final class PluginPackager {
      * lack them when PF4J's own @Extension processor wrote it (it runs whenever pf4j is on the compile classpath,
      * and only one processor may create the file per compilation).
      */
-    private static void checkIndex(String index, Set<String> extensions) {
-        Set<String> listed = new TreeSet<>();
-        if (index != null) {
-            for (String line : index.split("\\R")) {
-                String entry = line.replaceFirst("#.*", "").strip();
-                if (!entry.isEmpty()) {
-                    listed.add(entry);
-                }
-            }
-        }
+    private static void checkIndex(Set<String> listed, Set<String> extensions) {
         Set<String> missing = new TreeSet<>(extensions);
         missing.removeAll(listed);
         if (!missing.isEmpty()) {

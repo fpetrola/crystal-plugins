@@ -106,12 +106,20 @@ public final class CrystalPluginManager extends DefaultPluginManager {
         return List.copyOf(order);
     }
 
-    /** The plugin's extensions, without those {@code @OnlyWith} a plugin that is not loaded. */
+    /**
+     * The plugin's extensions, without those {@code @OnlyWith} a plugin that is not loaded, and without those of a
+     * carried library whose copy is the application's ({@link LibrariesPluginLoader}): they are not the plugin's.
+     */
     @Override
     public Set<String> getExtensionClassNames(String pluginId) {
         Set<String> names = new java.util.TreeSet<>(super.getExtensionClassNames(pluginId));
         PluginWrapper plugin = getPlugin(pluginId);
         if (plugin != null) {
+            java.net.URLClassLoader own = (java.net.URLClassLoader) plugin.getPluginClassLoader();
+            names.removeIf(name -> {
+                String file = name.replace('.', '/') + ".class";
+                return own.findResource(file) == null && own.getResource(file) != null;
+            });
             onlyWith(plugin).forEach((extension, needed) -> {
                 List<String> absent = needed.stream().filter(id -> getPlugin(id) == null).toList();
                 if (!absent.isEmpty() && names.remove(extension)) {

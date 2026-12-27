@@ -375,4 +375,40 @@ class PluginPackagerTest {
         return new PluginBuildRequest(dir.resolve("classes"), jar, "tsv", version, "acme", "tsv", "TSV output",
                 List.of(frameworkApi, inject, appApi, multiPlugin, library));
     }
+
+    /** What a module the plugin carries says of itself is said by the plugin, whose jar is all anyone reads. */
+    @Test
+    void theMetadataOfWhatIsCarriedBecomesThePlugins() throws IOException {
+        Path classes = Fixtures.compile(dir.resolve("module-classes"), Map.of("acme.module.Format", """
+                package acme.module;
+                @dev.crystal.plugins.api.RoleInterface
+                public interface Format { }
+                """, "acme.module.Exporter", """
+                package acme.module;
+                @dev.crystal.plugins.api.Needs("ghost")
+                @dev.crystal.plugins.api.Offers("Export")
+                public class Exporter implements app.Exporter { public String format() { return "module"; } }
+                """), compileClasspath(), true);
+        ClasspathEntry module = new ClasspathEntry(Fixtures.jar(classes, dir.resolve("module.jar"),
+                Map.of("Plugin-Id", "tsv", "Plugin-Version", "2.0.0")), "acme", "module", "2.0", false, true);
+        Path jar = buildPlugin(Map.of("acme.tsv.TsvExporter", """
+                package acme.tsv;
+                public class TsvExporter implements app.Exporter { public String format() { return "tsv"; } }
+                """), true);
+        PluginBuildRequest request = new PluginBuildRequest(dir.resolve("classes"), jar, "tsv", "2.0", "acme", "tsv",
+                null, List.of(frameworkApi, inject, appApi, module));
+
+        PluginPackager.finish(request);
+        PackagingResult result = PluginPackager.finish(request);
+
+        assertEquals(List.of(new PluginDependency("ghost", null, Source.NEEDS, List.of())), result.dependencies());
+        String metadata = PluginJarFinisher.read(jar, PluginPackager.METADATA).replaceAll("\\s+", "");
+        assertTrue(metadata.contains("\"class\":\"acme.tsv.TsvExporter\""), metadata);
+        assertEquals(2, metadata.split("\"class\":\"acme.module.Exporter\"", -1).length, metadata);
+        assertTrue(metadata.contains("\"text\":\"Export\""), metadata);
+        assertTrue(metadata.contains("\"definesRoles\":[\"acme.module.Format\"]"), metadata);
+        String index = PluginJarFinisher.read(jar, PluginPackager.EXTENSIONS_INDEX);
+        assertTrue(index.contains("acme.tsv.TsvExporter") && index.contains("acme.module.Exporter"), index);
+        assertTrue(PluginJarFinisher.read(jar, RolesIndexCheck.INDEX).contains("acme.module.Format"));
+    }
 }

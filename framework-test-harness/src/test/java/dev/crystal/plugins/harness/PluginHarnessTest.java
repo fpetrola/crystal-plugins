@@ -18,8 +18,13 @@ import java.util.jar.Manifest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import dev.crystal.plugins.build.core.ClasspathEntry;
+import dev.crystal.plugins.build.core.PluginBuildRequest;
+import dev.crystal.plugins.build.core.PluginPackager;
 import dev.crystal.plugins.runtime.PluginInfo;
 import dev.crystal.plugins.runtime.PluginJars;
+import dev.crystal.plugins.runtime.PluginService;
+import dev.crystal.plugins.runtime.PluginSources;
 import dev.crystal.plugins.runtime.fixtures.Bus;
 import dev.crystal.plugins.runtime.fixtures.Peripheral;
 import dev.crystal.plugins.runtime.fixtures.ReportExporter;
@@ -157,5 +162,37 @@ class PluginHarnessTest {
 
         assertEquals(List.of(new TestClasspath.PluginJar(plugin.toAbsolutePath().normalize(), "csv")),
                 classpath.plugins());
+    }
+
+    /** Packaged as the build does it and loaded as any plugin, what it carries of its own modules is in it. */
+    @Test
+    void theExtensionsOfAModuleAPluginCarriesAreThePlugins(@TempDir Path work) throws Exception {
+        Path module = PluginJars.plugin("shell", "1.0.0").pluginClass(null).withProcessor()
+                .source("acme.module.Exporter", """
+                        package acme.module;
+                        import java.util.List;
+                        public class Exporter implements dev.crystal.plugins.runtime.fixtures.ReportExporter {
+                            public String format() { return "carried"; }
+                            public String export(List<String> rows) { return ""; }
+                        }
+                        """).buildInto(Files.createDirectories(work.resolve("module")));
+        PluginJars shell = PluginJars.plugin("shell", "1.0.0").withProcessor()
+                .source("acme.shell.Nothing", "package acme.shell; public class Nothing {}");
+        Path classes = shell.compileInto(work.resolve("classes"));
+        Path repo = Files.createDirectories(work.resolve("repo"));
+        Path jar = shell.buildInto(repo);
+        Path api = Path.of(dev.crystal.plugins.api.RoleInterface.class.getProtectionDomain().getCodeSource()
+                .getLocation().toURI());
+        PluginPackager.finish(new PluginBuildRequest(classes, jar, "shell", "1.0.0", "acme", "shell", null,
+                List.of(new ClasspathEntry(api, "acme", "framework-api", "1.0", true),
+                        new ClasspathEntry(module, "acme", "module", "1.0", false, true))));
+
+        try (PluginService plugins = PluginService.builder().source(PluginSources.directory(repo))
+                .cacheDirectory(work.resolve("cache")).applicationImplementations(false).build()) {
+            plugins.installAll();
+            plugins.start();
+            assertEquals(List.of("carried"),
+                    plugins.roles(ReportExporter.class).stream().map(ReportExporter::format).toList());
+        }
     }
 }

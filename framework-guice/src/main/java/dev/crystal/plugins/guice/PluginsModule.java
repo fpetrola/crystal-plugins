@@ -1,15 +1,7 @@
 package dev.crystal.plugins.guice;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStreamReader;
-import java.io.UncheckedIOException;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
-import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 
@@ -62,12 +54,12 @@ public final class PluginsModule extends AbstractModule {
     }
 
     /**
-     * Binds every role found on the class path: the interfaces listed in {@value #ROLES_INDEX}, which the build
-     * writes into every jar that defines roles (the application's APIs included). Nothing to list by hand.
+     * Binds every role there is now ({@link PluginService#definedRoles}): those listed in {@value #ROLES_INDEX}, which
+     * the build writes into every jar that defines roles, of the class path and of the running plugins. Nothing to
+     * list by hand. An injector already created does not get the roles of a plugin installed later.
      */
     public static PluginsModule of(PluginService plugins) {
-        ClassLoader loader = Thread.currentThread().getContextClassLoader();
-        return new PluginsModule(plugins, discover(loader != null ? loader : PluginsModule.class.getClassLoader()));
+        return new PluginsModule(plugins, plugins.definedRoles());
     }
 
     /** Binds exactly {@code roles}: for role interfaces whose jars were not built with the build plugin. */
@@ -116,32 +108,5 @@ public final class PluginsModule extends AbstractModule {
         bind(role).toProvider(() -> plugins.preferred(role));
         own.add(set);
         own.add(Key.get(role));
-    }
-
-    private static Set<Class<?>> discover(ClassLoader loader) {
-        Set<Class<?>> found = new LinkedHashSet<>();
-        try {
-            Enumeration<URL> indexes = loader.getResources(ROLES_INDEX);
-            while (indexes.hasMoreElements()) {
-                for (String name : read(indexes.nextElement())) {
-                    Class<?> type = Class.forName(name, false, loader);
-                    if (type.isInterface() && type.isAnnotationPresent(RoleInterface.class)) {
-                        found.add(type);
-                    }
-                }
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Cannot read " + ROLES_INDEX, e);
-        } catch (ClassNotFoundException e) {
-            throw new IllegalStateException(ROLES_INDEX + " names a role that is not on the class path", e);
-        }
-        return found;
-    }
-
-    private static List<String> read(URL index) throws IOException {
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(index.openStream(), StandardCharsets.UTF_8))) {
-            return reader.lines().map(line -> line.replaceFirst("#.*", "").strip()).filter(line -> !line.isEmpty())
-                    .toList();
-        }
     }
 }

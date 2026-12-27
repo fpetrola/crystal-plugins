@@ -307,4 +307,47 @@ class SubPluginsAndUnloadTest {
     private static WeakReference<ClassLoader> loaderOfTheOnlyExporter(PluginService plugins) {
         return new WeakReference<>(plugins.roles(ReportExporter.class).iterator().next().getClass().getClassLoader());
     }
+
+    @Test
+    void aPluginOfSeveralParentsSeesTheObjectsOfEachOfThem() {
+        Path emulator = owner("emulator");
+        Path ide = owner("ide");
+        PluginJars.plugin("divide", "1.0.0").withProcessor().dependsOn("emulator", emulator).dependsOn("ide", ide)
+                .source("acme.divide.Divide", """
+                        package acme.divide;
+                        import jakarta.inject.Inject;
+                        public class Divide implements dev.crystal.plugins.runtime.fixtures.Peripheral {
+                            @Inject acme.emulator.Owner emulator;
+                            @Inject acme.ide.Owner ide;
+                            @Inject java.util.logging.Logger logger;
+                            @Inject com.google.inject.Injector injector;
+                            public String name() {
+                                return "emulator@" + System.identityHashCode(emulator)
+                                        + " ide@" + System.identityHashCode(ide);
+                            }
+                            public int read(int port) { return 0; }
+                        }
+                        """).buildInto(repo);
+        try (PluginService plugins = service()) {
+            plugins.start();
+
+            assertEquals(String.join(" ", formats(plugins).stream().sorted().toList()),
+                    plugins.roles(Peripheral.class).iterator().next().name(), "each parent's singleton, not a copy");
+
+            assertEquals(List.of("divide", "ide"), plugins.uninstall("ide").stream().map(PluginInfo::id).toList());
+        }
+    }
+
+    /** A plugin whose one extension is its own singleton, saying which one. */
+    private Path owner(String id) {
+        return PluginJars.plugin(id, "1.0.0").withProcessor().source("acme." + id + ".Owner", """
+                package acme.%1$s;
+                import dev.crystal.plugins.runtime.fixtures.ReportExporter;
+                import java.util.List;
+                public class Owner implements ReportExporter {
+                    public String format() { return "%1$s@" + System.identityHashCode(this); }
+                    public String export(List<String> rows) { return ""; }
+                }
+                """.formatted(id)).buildInto(repo);
+    }
 }

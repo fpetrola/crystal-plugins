@@ -1,6 +1,7 @@
 package dev.crystal.plugins.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
@@ -8,6 +9,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import dev.crystal.plugins.runtime.fixtures.Journal;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -48,7 +50,7 @@ class PluginLibrariesTest {
             assertEquals("rest", plugins.roles(ReportExporter.class).iterator().next().format(),
                     "loaded from the plugin's lib/");
             try (var libs = Files.list(cache.resolve("libs"))) {
-                assertTrue(libs.anyMatch(p -> p.getFileName().toString().matches("[0-9a-f]{64}\\.jar")),
+                assertTrue(libs.anyMatch(p -> p.getFileName().toString().matches("[0-9a-f]+-[0-9]+\\.jar")),
                         "extracted once into the cache, by content");
             }
         }
@@ -80,6 +82,7 @@ class PluginLibrariesTest {
             plugins.installAll();
             plugins.start();
             assertEquals("application", plugins.roles(ReportExporter.class).iterator().next().format());
+            assertFalse(Files.exists(cache.resolve("libs")), "what the application has is not even extracted");
         }
     }
 
@@ -164,6 +167,62 @@ class PluginLibrariesTest {
             assertEquals(Map.of(), plugins.availableOffering());
             org.junit.jupiter.api.Assertions.assertFalse(plugins.offering().get(0).roles().isEmpty(),
                     "an offer says which roles its extension implements");
+        }
+    }
+
+    @Test
+    void aLibraryIsExtractedOnceAndAgainOnlyWhenItChanges() throws Exception {
+        catalogueCarrying("rest");
+        assertEquals("rest", startAndAsk());
+        Path libs = cache.resolve("libs");
+        assertTrue(libs.toFile().setWritable(false));
+        try {
+            assertEquals("rest", startAndAsk(), "nothing is written for what is already there");
+        } finally {
+            libs.toFile().setWritable(true);
+        }
+
+        catalogueCarrying("tser");
+        assertEquals("tser", startAndAsk(), "same id, version and size, other content");
+    }
+
+    /** The application's copy of a library stands for the plugin's, extensions included. */
+    @Test
+    void whatAPluginIndexesOfTheApplicationsIsLeftToTheApplication() throws Exception {
+        PluginJars.plugin("user", "1.0.0").indexed(dev.crystal.plugins.runtime.fixtures.HostExporter.class.getName())
+                .source("acme.user.Nothing", "package acme.user; public class Nothing {}").buildInto(repo);
+        try (PluginService plugins = PluginService.builder().source(PluginSources.directory(repo))
+                .cacheDirectory(cache).expose(Journal.class, new Journal()).build()) {
+            plugins.installAll();
+            plugins.start();
+            assertTrue(plugins.roles(ReportExporter.class).isEmpty());
+        }
+    }
+
+    private void catalogueCarrying(String answer) {
+        Path library = PluginJars.plugin("rest-lib", "1.0.0").pluginClass(null)
+                .source("org.thirdparty.Rest", """
+                        package org.thirdparty;
+                        public class Rest { public static String call() { return "%s"; } }
+                        """.formatted(answer)).buildInto(elsewhere);
+        PluginJars.plugin("catalogue", "1.0.0").withProcessor().library(library)
+                .source("acme.catalogue.Exporter", """
+                        package acme.catalogue;
+                        import dev.crystal.plugins.runtime.fixtures.ReportExporter;
+                        import java.util.List;
+                        public class Exporter implements ReportExporter {
+                            public String format() { return org.thirdparty.Rest.call(); }
+                            public String export(List<String> rows) { return ""; }
+                        }
+                        """).buildInto(repo);
+    }
+
+    private String startAndAsk() {
+        try (PluginService plugins = PluginService.builder().source(PluginSources.directory(repo))
+                .cacheDirectory(cache).build()) {
+            plugins.installAll();
+            plugins.start();
+            return plugins.roles(ReportExporter.class).iterator().next().format();
         }
     }
 }

@@ -9,6 +9,7 @@ import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -37,8 +38,8 @@ import com.google.inject.spi.InjectionPoint;
  * fails loudly instead of being bound behind our back.
  *
  * <p>Host services are bound by the host module every injector installs, so they are left alone. For a
- * sub-plugin, a key its parent's injector has bound is delegated to that injector: the sub-plugin gets the
- * parent's very object (the same singleton), while the parent never learns about the sub-plugin.
+ * sub-plugin, a class the injector of one of its parents has bound is delegated to that injector: the sub-plugin
+ * gets the parent's very object (the same singleton), while the parent never learns about the sub-plugin.
  */
 final class InjectionPlanner {
 
@@ -53,15 +54,14 @@ final class InjectionPlanner {
      * @param others     classes bound unscoped (the application object being created)
      * @param requester  plugin id for error messages, {@code null} for the application
      * @param host       whether a key is a host service (bound by the host module)
-     * @param parent     the enclosing plugin's injector, or {@code null}
+     * @param parents    the injectors of the plugins the scope nests in, nearest first
      */
     Module plan(Collection<Class<?>> singletons, Collection<Class<?>> others, String requester,
-                Predicate<Key<?>> host, Injector parent) {
+                Predicate<Key<?>> host, List<Injector> parents) {
         Set<Class<?>> concrete = new LinkedHashSet<>();
         Map<Key<?>, Class<?>> roleSets = new LinkedHashMap<>();
         Map<Key<?>, Class<?>> roleSingles = new LinkedHashMap<>();
-        Set<Key<?>> delegated = new LinkedHashSet<>();
-        Predicate<Key<?>> inParent = parent == null ? key -> false : key -> parent.getExistingBinding(key) != null;
+        Map<Key<?>, Injector> delegated = new LinkedHashMap<>();
 
         Deque<Class<?>> work = new ArrayDeque<>(singletons);
         work.addAll(others);
@@ -73,7 +73,7 @@ final class InjectionPlanner {
             }
             concrete.add(type);
             for (Dependency<?> dependency : dependenciesOf(type)) {
-                classify(dependency.getKey(), host, inParent, work, roleSets, roleSingles, delegated);
+                classify(dependency.getKey(), host, parents, work, roleSets, roleSingles, delegated);
             }
         }
 
@@ -90,13 +90,13 @@ final class InjectionPlanner {
                 }
                 roleSets.forEach((key, role) -> bind((Key) key).toProvider(() -> registry.view(role)));
                 roleSingles.forEach((key, role) -> bind((Key) key).toProvider(() -> registry.single(role, requester)));
-                delegated.forEach(key -> bind((Key) key).toProvider(() -> parent.getInstance(key)));
+                delegated.forEach((key, parent) -> bind((Key) key).toProvider(() -> parent.getInstance(key)));
             }
         };
     }
 
-    private void classify(Key<?> key, Predicate<Key<?>> host, Predicate<Key<?>> inParent, Deque<Class<?>> work,
-                          Map<Key<?>, Class<?>> roleSets, Map<Key<?>, Class<?>> roleSingles, Set<Key<?>> delegated) {
+    private void classify(Key<?> key, Predicate<Key<?>> host, List<Injector> parents, Deque<Class<?>> work,
+                          Map<Key<?>, Class<?>> roleSets, Map<Key<?>, Class<?>> roleSingles, Map<Key<?>, Injector> delegated) {
         if (host.test(key) || key.getAnnotationType() != null) {
             // Host services, or qualified keys we cannot guess: Guice resolves or reports them.
             return;
@@ -106,7 +106,7 @@ final class InjectionPlanner {
         Type type = literal.getType();
 
         if (isProvider(raw) && type instanceof ParameterizedType p) {
-            classify(Key.get(p.getActualTypeArguments()[0]), host, inParent, work, roleSets, roleSingles, delegated);
+            classify(Key.get(p.getActualTypeArguments()[0]), host, parents, work, roleSets, roleSingles, delegated);
             return;
         }
         if (raw == Set.class && type instanceof ParameterizedType p
@@ -118,12 +118,9 @@ final class InjectionPlanner {
             roleSingles.put(key, raw);
             return;
         }
-        if (inParent.test(key)) {
-            delegated.add(key);
-            return;
-        }
         if (isBindableClass(raw)) {
-            work.add(raw);
+            parents.stream().filter(parent -> parent.getExistingBinding(key) != null).findFirst()
+                    .ifPresentOrElse(parent -> delegated.put(key, parent), () -> work.add(raw));
         }
     }
 

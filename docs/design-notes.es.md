@@ -310,9 +310,8 @@ El formato de lo que se genera es un contrato público: [metadata-format.md](met
     lo cancela. Es estado del propio conjunto instalado (cargado pero no instalado), no un archivo aparte;
   - `uninstall` rechaza con un `PluginRetainedException` que trae los plugins y los retenedores como datos,
     para que la app arme su propio mensaje corto.
-- **Scopes anidados.** Un sub-plugin (un plugin con exactamente una dependencia requerida) ve los objetos
-  que construyó su padre: el mismo singleton, no una copia. Con varios padres no hay un único scope que
-  lo contenga, y en ese caso llega a los objetos de los otros plugins por roles, como todos.
+- **Scopes anidados.** Un plugin ve los objetos que construyeron los plugins que requiere, directa o
+  indirectamente (sus padres): el mismo singleton, no una copia. Solo se delegan clases concretas.
 - **La fuga que encontró un test, y por qué ya no hay child-injectors.** El test "desinstalar libera el
   classloader" falló. Un recorrido reflexivo del grafo de objetos dio el camino:
   `injector root → jitBindingData.bannedKeys (WeakKeySet) → Key<acme.csv.Exporter> → Class →
@@ -554,10 +553,11 @@ Un plugin lleva adentro las bibliotecas que necesita y la app no tiene, sin conf
   son de la familia de la app. Deja afuera las del mismo groupId que el plugin (o uno debajo, donde viven
   los módulos de la app), el framework, los plugins, lo `provided` y todo lo que venga colgado de esas.
   Lo de la familia de la app cuenta como `provided` aunque no lo diga el pom: no se empaqueta ni genera la
-  advertencia de "neither a plugin nor provided". El log dice cuáles lleva ("carries 2 libraries in lib/:
+  advertencia de "neither a plugin nor provided". Lo que una biblioteca llevada dice de sí (extensiones,
+  ofertas, roles) se funde al empaquetar en el metadata y los índices del plugin. El log dice cuáles lleva ("carries 2 libraries in lib/:
   gson-2.11.0, ..."). `-Dcrystal.pluginLibraries=false`
   lo apaga.
-- **Al cargar,** cada `lib/*.jar` se extrae una vez a la caché (`libs/<sha256>.jar`, compartido entre plugins
+- **Al cargar,** cada `lib/*.jar` se extrae una vez a la caché (`libs/<crc32>-<tamaño>.jar`, compartido entre plugins
   que lleven los mismos bytes) y se suma al classloader del plugin. Una biblioteca que la app ya tiene no
   se vuelve a cargar: se usa la de la app, así un objeto de esa biblioteca es la misma clase en la app y en
   el plugin.

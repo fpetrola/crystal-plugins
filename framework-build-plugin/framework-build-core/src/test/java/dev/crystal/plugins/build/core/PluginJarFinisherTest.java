@@ -39,7 +39,7 @@ class PluginJarFinisherTest {
         }
 
         PluginJarFinisher.finish(jar, Map.of("Plugin-Id", "p", "Plugin-Version", "1.0.0"),
-                "META-INF/plugin-metadata.json", "{\"format\":1,\"id\":\"p\"}\n");
+                Map.of("META-INF/plugin-metadata.json", "{\"format\":1,\"id\":\"p\"}\n"), Map.of());
 
         // JarInputStream only sees a manifest written as the first entries.
         try (JarInputStream in = new JarInputStream(Files.newInputStream(jar))) {

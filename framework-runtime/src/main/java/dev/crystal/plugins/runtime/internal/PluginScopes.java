@@ -40,11 +40,9 @@ import dev.crystal.plugins.api.Replaces;
  * classloader, until some later lookup in the ancestor happens to clean it up. A standalone injector dies with
  * its plugin, completely. Host services come from the host module that every injector installs.
  *
- * <p>Scopes nest like plugins do: a sub-plugin, a plugin with exactly one required plugin dependency, has the
- * keys its parent's injector bound delegated to that injector, so it sees the objects its parent built (the
- * same singletons, not copies) while the parent holds nothing of it. With several parents there is no single
- * enclosing scope; such a plugin reaches other plugins' objects through roles, like everyone else. Either way
- * dependents stop first, so a scope never outlives the one it is nested in.
+ * <p>Scopes nest like plugins do: a plugin has the classes bound by the injectors of everything it requires,
+ * directly or not, delegated to them, so it sees the objects its parents built (the same singletons, not
+ * copies) while they hold nothing of it. Dependents stop first, so a scope never outlives one it is nested in.
  */
 public final class PluginScopes {
 
@@ -120,7 +118,7 @@ public final class PluginScopes {
             }
         }
         if (!implementations.isEmpty()) {
-            activate(id, version, List.copyOf(implementations), null);
+            activate(id, version, List.copyOf(implementations), List.of());
         }
     }
 
@@ -129,7 +127,7 @@ public final class PluginScopes {
         deactivate(id, null);
     }
 
-    private void activate(String id, String version, List<Class<?>> implementations, Injector parent) {
+    private void activate(String id, String version, List<Class<?>> implementations, List<Injector> parents) {
         if (scopes.containsKey(id)) {
             throw new PluginRuntimeException("'{}' is already active (the application's own implementations use"
                     + " the id 'application')", id);
@@ -137,7 +135,7 @@ public final class PluginScopes {
         RoleRegistry.Built<Injector> built = registry.build(() -> {
             // Singletons are eager (production stage): they are all built, and their fixed references recorded, here.
             Injector own = Guice.createInjector(Stage.PRODUCTION, host,
-                    planner.plan(implementations, List.of(), id, hostKeys::contains, parent));
+                    planner.plan(implementations, List.of(), id, hostKeys::contains, parents));
             implementations.forEach(own::getInstance);
             return own;
         });
@@ -192,17 +190,20 @@ public final class PluginScopes {
         stopAll(id, lifecycles);
     }
 
-    /** The injector a plugin's scope nests in: its only required plugin dependency's, or none. */
-    private Injector enclosing(PluginWrapper plugin) {
-        List<String> required = plugin.getDescriptor().getDependencies().stream()
-                .filter(d -> !d.isOptional()).map(PluginDependency::getPluginId).toList();
-        if (required.size() == 1) {
-            Scope parent = scopes.get(required.get(0));
-            if (parent != null) {
-                return parent.injector();
+    /** The injectors a plugin's scope nests in: those of everything it requires, nearest first. */
+    private List<Injector> enclosing(PluginWrapper plugin) {
+        List<PluginWrapper> family = new ArrayList<>(List.of(plugin));
+        for (int i = 0; i < family.size(); i++) {
+            for (PluginDependency dependency : family.get(i).getDescriptor().getDependencies()) {
+                if (!dependency.isOptional() && scopes.containsKey(dependency.getPluginId())) {
+                    PluginWrapper parent = plugin.getPluginManager().getPlugin(dependency.getPluginId());
+                    if (!family.contains(parent)) {
+                        family.add(parent);
+                    }
+                }
             }
         }
-        return null;
+        return family.stream().skip(1).map(parent -> scopes.get(parent.getPluginId()).injector()).toList();
     }
 
     /**
@@ -211,7 +212,7 @@ public final class PluginScopes {
      */
     public <T> T create(Class<T> type) {
         return building(() -> Guice.createInjector(Stage.PRODUCTION, host,
-                planner.plan(List.of(), List.of(type), null, hostKeys::contains, null)).getInstance(type));
+                planner.plan(List.of(), List.of(type), null, hostKeys::contains, List.of())).getInstance(type));
     }
 
     /** See {@code PluginService.preferred}. */

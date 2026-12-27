@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Enumeration;
 import java.util.Map;
+import java.util.Objects;
 import java.util.jar.Attributes;
 import java.util.jar.JarEntry;
 import java.util.jar.JarFile;
@@ -17,7 +18,7 @@ import java.util.jar.JarOutputStream;
 import java.util.jar.Manifest;
 
 /**
- * Rewrites a built jar: merges attributes into its manifest and replaces {@code plugin-metadata.json}.
+ * Rewrites a built jar: merges attributes into its manifest and replaces the metadata and indexes it is given.
  *
  * <p>Done after the jar is built instead of configuring the jar plugin, so the author's
  * {@code maven-jar-plugin} setup (if any) stays untouched. The manifest is written first, as
@@ -44,13 +45,11 @@ final class PluginJarFinisher {
         }
     }
 
-    static void finish(Path jar, Map<String, String> manifestAttributes, String metadataEntry, String metadata)
-            throws IOException {
-        finish(jar, manifestAttributes, metadataEntry, metadata, Map.of());
-    }
-
-    /** @param libraries entry name ({@code lib/x.jar}) → file, added to the jar (replacing earlier ones) */
-    static void finish(Path jar, Map<String, String> manifestAttributes, String metadataEntry, String metadata,
+    /**
+     * @param written   entry name → text, replacing the jar's
+     * @param libraries entry name ({@code lib/x.jar}) → file, added to the jar (replacing earlier ones)
+     */
+    static void finish(Path jar, Map<String, String> manifestAttributes, Map<String, String> written,
                        Map<String, Path> libraries) throws IOException {
         Path tmp = Files.createTempFile(jar.getParent(), jar.getFileName().toString(), ".tmp");
         try (JarFile in = new JarFile(jar.toFile())) {
@@ -60,7 +59,8 @@ final class PluginJarFinisher {
             manifestAttributes.forEach((k, v) -> main.put(new Attributes.Name(k), v));
 
             JarEntry oldManifest = in.getJarEntry(MANIFEST);
-            JarEntry oldMetadata = in.getJarEntry(metadataEntry);
+            JarEntry oldMetadata = written.keySet().stream().map(in::getJarEntry).filter(Objects::nonNull)
+                    .findFirst().orElse(null);
             long time = oldManifest != null ? oldManifest.getTime()
                     : oldMetadata != null ? oldMetadata.getTime() : System.currentTimeMillis();
 
@@ -72,7 +72,7 @@ final class PluginJarFinisher {
                 while (entries.hasMoreElements()) {
                     JarEntry entry = entries.nextElement();
                     String name = entry.getName();
-                    if (name.equals("META-INF/") || name.equals(MANIFEST) || name.equals(metadataEntry)
+                    if (name.equals("META-INF/") || name.equals(MANIFEST) || written.containsKey(name)
                             || (name.startsWith("lib/") && !libraries.isEmpty())) {
                         continue;
                     }
@@ -84,7 +84,9 @@ final class PluginJarFinisher {
                     }
                     out.closeEntry();
                 }
-                put(out, metadataEntry, time, metadata.getBytes(StandardCharsets.UTF_8));
+                for (Map.Entry<String, String> entry : written.entrySet()) {
+                    put(out, entry.getKey(), time, entry.getValue().getBytes(StandardCharsets.UTF_8));
+                }
                 if (!libraries.isEmpty()) {
                     putDirectory(out, "lib/", time);
                     for (Map.Entry<String, Path> library : new java.util.TreeMap<>(libraries).entrySet()) {

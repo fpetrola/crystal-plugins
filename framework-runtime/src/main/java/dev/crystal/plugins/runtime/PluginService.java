@@ -609,6 +609,17 @@ public final class PluginService implements AutoCloseable {
     }
 
     /**
+     * Every role defined on the class path (the context class loader's) or by a plugin that is running: the
+     * interfaces their {@code META-INF/crystal/roles.idx} list.
+     */
+    public synchronized Set<Class<?>> definedRoles() {
+        ClassLoader context = Thread.currentThread().getContextClassLoader();
+        Set<Class<?>> roles = Roles.indexed(context != null ? context : PluginService.class.getClassLoader());
+        manager.getStartedPlugins().forEach(plugin -> roles.addAll(Roles.indexed(plugin.getPluginClassLoader())));
+        return roles;
+    }
+
+    /**
      * Live, read-only view of the active implementations of {@code role} that the {@link ConflictResolver}
      * lets through, most preferred first (by default: minus the ones replaced with {@code @Replaces}, highest
      * version first). The same set keeps reflecting plugins as they start and stop, and replacements as they

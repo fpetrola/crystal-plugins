@@ -9,6 +9,8 @@ import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import com.google.inject.util.Types;
+import dev.crystal.plugins.runtime.PluginInfo;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -155,6 +157,34 @@ class PluginsModuleTest {
             assertThrows(IllegalArgumentException.class, () -> PluginsModule.of(plugins, Runnable.class));
             assertEquals(Set.of(Peripheral.class), PluginsModule.of(plugins, Peripheral.class).roles());
             assertEquals(List.of(), List.copyOf(plugins.snapshot(Peripheral.class)));
+        }
+    }
+
+    /** A role that only a plugin defines, fulfilled by another: unplugging the first takes the second with it. */
+    @Test
+    void rolesAPluginDefinesAreBoundInTheApplicationsInjector() {
+        Path emulator = PluginJars.plugin("emulator", "1.0.0").withProcessor().source("acme.emulator.Machine", """
+                package acme.emulator;
+                @dev.crystal.plugins.api.RoleInterface
+                public interface Machine { String model(); }
+                """).buildInto(repo);
+        PluginJars.plugin("spectrum", "1.0.0").withProcessor().dependsOn("emulator", emulator)
+                .source("acme.spectrum.Spectrum48", """
+                        package acme.spectrum;
+                        public class Spectrum48 implements acme.emulator.Machine {
+                            public String model() { return "48k"; }
+                        }
+                        """).buildInto(repo);
+        try (PluginService plugins = started()) {
+            PluginsModule module = PluginsModule.of(plugins);
+            Class<?> machine = module.roles().stream().filter(r -> r.getName().equals("acme.emulator.Machine"))
+                    .findFirst().orElseThrow();
+            Set<?> machines = (Set<?>) Guice.createInjector(module).getInstance(Key.get(Types.setOf(machine)));
+            assertEquals(1, machines.size());
+
+            assertEquals(List.of("spectrum", "emulator"),
+                    plugins.uninstall("emulator").stream().map(PluginInfo::id).toList(), "as any dependency");
+            assertTrue(machines.isEmpty());
         }
     }
 }
