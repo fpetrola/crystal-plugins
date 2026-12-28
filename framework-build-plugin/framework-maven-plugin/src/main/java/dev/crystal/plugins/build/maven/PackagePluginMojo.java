@@ -1,6 +1,7 @@
 package dev.crystal.plugins.build.maven;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
@@ -66,6 +67,9 @@ public class PackagePluginMojo extends AbstractMojo {
     @Parameter(property = "crystal.carry")
     private String carry = "";
 
+    /** The family's modules that say they are part of this plugin: carried like those {@link #carry} names. */
+    private final List<String> parts = new ArrayList<>();
+
     @Override
     public void execute() throws MojoExecutionException {
         if (skip) {
@@ -83,6 +87,10 @@ public class PackagePluginMojo extends AbstractMojo {
                         + project.getGroupId() + ") and is carried anyway: an old name left after renaming the groupId?");
             }
         }
+        project.getArtifacts().stream()
+                .filter(a -> a.getFile() != null && "jar".equals(a.getType())
+                        && PluginPackager.isPartOf(a.getFile().toPath(), pluginId))
+                .forEach(a -> parts.add(a.getGroupId() + ":" + a.getArtifactId()));
         List<ClasspathEntry> classpath = project.getArtifacts().stream()
                 .filter(a -> a.getFile() != null)
                 .map(a -> new ClasspathEntry(a.getFile().toPath(), a.getGroupId(), a.getArtifactId(),
@@ -135,7 +143,7 @@ public class PackagePluginMojo extends AbstractMojo {
      * Whether {@code a} is a third-party library the plugin carries: needed at run time ({@code compile} or
      * {@code runtime}) and not part of the application's family: not of the plugin's own groupId (or one under it,
      * where the application's modules live), not the framework, and not brought in by any of those - unless it
-     * is one of {@link #carry}. What the
+     * is one of {@link #carry} or of its {@link #parts}. What the
      * application family brings, the application has; the runtime also skips a carried library the application
      * turns out to have.
      */
@@ -160,7 +168,8 @@ public class PackagePluginMojo extends AbstractMojo {
     /** Whether {@code groupId:artifactId[:...]} is the application's to supply. */
     private boolean family(String coordinates) {
         String[] said = coordinates.split(":");
-        return familyGroup(said[0]) && !carried().contains(said[0] + ":" + said[1]);
+        String artifact = said[0] + ":" + said[1];
+        return familyGroup(said[0]) && !carried().contains(artifact) && !parts.contains(artifact);
     }
 
     private boolean familyGroup(String groupId) {

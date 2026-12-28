@@ -105,6 +105,62 @@ class PluginPackagerTest {
     }
 
     @Test
+    void aModulePartOfAPluginIsADependencyOnItFromAJarOrAClassDirectory() throws IOException {
+        Path part = Fixtures.compile(dir.resolve("part-classes"), Map.of("emu.Machine", """
+                package emu;
+                public class Machine { }
+                """), List.of(), false);
+        Map<String, String> mark = Map.of("Plugin-Part-Of", "emulator", "Plugin-Version", "0.1.7");
+        Path packed = Fixtures.jar(part, dir.resolve("part.jar"), mark);
+        Path directory = Fixtures.compile(dir.resolve("part-directory"), Map.of("emu.Machine", """
+                package emu;
+                public class Machine { }
+                """), List.of(), false);
+        Files.createDirectories(directory.resolve("META-INF"));
+        Files.writeString(directory.resolve("META-INF/MANIFEST.MF"),
+                "Manifest-Version: 1.0\nPlugin-Part-Of: emulator\nPlugin-Version: 0.1.7\n\n");
+
+        for (Path compiledAgainst : List.of(packed, directory)) {
+            Path jar = buildPlugin(Map.of("acme.tsv.TsvExporter", """
+                    package acme.tsv;
+                    public class TsvExporter implements app.Exporter {
+                        private emu.Machine machine;
+                        public String format() { return "tsv" + machine; }
+                    }
+                    """), true, compiledAgainst);
+            PackagingResult result = PluginPackager.finish(new PluginBuildRequest(dir.resolve("classes"), jar, "tsv",
+                    "1.0", "acme", "tsv", null, List.of(frameworkApi, inject, appApi,
+                    new ClasspathEntry(compiledAgainst, "acme", "machine", "0.1.7", true))));
+
+            assertEquals(List.of(new PluginDependency("emulator", "0.1.7", Source.BYTECODE, List.of("emu.Machine"))),
+                    result.dependencies(), compiledAgainst.toString());
+            assertTrue(PluginPackager.isPartOf(compiledAgainst, "emulator"));
+            assertFalse(PluginPackager.isPartOf(compiledAgainst, "tsv"));
+        }
+        assertFalse(PluginPackager.isPartOf(Fixtures.jar(part, dir.resolve("unmarked.jar"),
+                Map.of("Plugin-Part-Of", "", "Plugin-Version", "0.1.7")), ""), "a blank mark is no mark");
+    }
+
+    @Test
+    void thePluginCarriesItsOwnPartsInLib() throws IOException {
+        Path part = Fixtures.jar(library.path().getParent().resolve("lib-classes"), dir.resolve("part.jar"),
+                Map.of("Plugin-Part-Of", "tsv", "Plugin-Version", "2.0"));
+        Path jar = buildPlugin(Map.of("acme.tsv.Nothing", """
+                package acme.tsv;
+                public class Nothing { }
+                """), true);
+
+        PackagingResult result = PluginPackager.finish(new PluginBuildRequest(dir.resolve("classes"), jar, "tsv",
+                "2.0", "acme", "tsv", null, List.of(frameworkApi, inject, appApi,
+                new ClasspathEntry(part, "acme", "part", "2.0", false, true)), null, true));
+
+        assertEquals(List.of(), result.dependencies());
+        try (JarFile file = new JarFile(jar.toFile())) {
+            assertTrue(file.getJarEntry("lib/part-2.0.jar") != null);
+        }
+    }
+
+    @Test
     void aLibraryTheBuildMarksIsCarriedInLib() throws IOException {
         Path jar = buildPlugin(Map.of("acme.tsv.Tab", """
                 package acme.tsv;
@@ -367,7 +423,11 @@ class PluginPackagerTest {
     }
 
     private Path buildPlugin(Map<String, String> sources, boolean processor) {
-        Path classes = Fixtures.compile(dir.resolve("classes"), sources, compileClasspath(), processor);
+        return buildPlugin(sources, processor, compileClasspath().get(0));
+    }
+
+    private Path buildPlugin(Map<String, String> sources, boolean processor, Path alsoAgainst) {
+        Path classes = Fixtures.compile(dir.resolve("classes"), sources, withClasses(alsoAgainst), processor);
         return Fixtures.jar(classes, dir.resolve("tsv.jar"), Map.of());
     }
 

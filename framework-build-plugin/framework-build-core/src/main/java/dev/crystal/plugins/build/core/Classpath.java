@@ -25,7 +25,8 @@ import java.util.zip.ZipFile;
  * plus anything else packed in its jar) or a classpath entry (first one wins, as for javac).
  *
  * <p>Plugins are recognized by their standard metadata, a {@code Plugin-Id} in the manifest, never by how
- * they were built.
+ * they were built. A module a plugin carries says {@code Plugin-Part-Of} instead: using it is depending on that
+ * plugin, and it is not one itself.
  */
 final class Classpath implements Closeable {
 
@@ -98,7 +99,7 @@ final class Classpath implements Closeable {
 
     /** The plugin an entry is, if it is one. */
     Optional<PluginIdentity> plugin(ClasspathEntry entry) {
-        return identities.computeIfAbsent(entry, Classpath::identify);
+        return identities.computeIfAbsent(entry, e -> identify(e.path()));
     }
 
     /** The classpath entry that is the plugin {@code pluginId}, if any. */
@@ -172,11 +173,11 @@ final class Classpath implements Closeable {
         }
     }
 
-    private static Optional<PluginIdentity> identify(ClasspathEntry entry) {
+    static Optional<PluginIdentity> identify(Path path) {
         try {
             Manifest manifest;
-            if (Files.isDirectory(entry.path())) {
-                Path file = entry.path().resolve(JarFile.MANIFEST_NAME);
+            if (Files.isDirectory(path)) {
+                Path file = path.resolve(JarFile.MANIFEST_NAME);
                 if (!Files.isRegularFile(file)) {
                     return Optional.empty();
                 }
@@ -184,7 +185,7 @@ final class Classpath implements Closeable {
                     manifest = new Manifest(in);
                 }
             } else {
-                try (JarFile jar = new JarFile(entry.path().toFile())) {
+                try (JarFile jar = new JarFile(path.toFile())) {
                     manifest = jar.getManifest();
                 }
             }
@@ -193,10 +194,13 @@ final class Classpath implements Closeable {
             }
             Attributes main = manifest.getMainAttributes();
             String id = main.getValue("Plugin-Id");
+            if (id == null) {
+                id = main.getValue("Plugin-Part-Of");
+            }
             String version = main.getValue("Plugin-Version");
-            return id == null || version == null ? Optional.empty() : Optional.of(new PluginIdentity(id, version));
+            return id == null || id.isBlank() || version == null ? Optional.empty() : Optional.of(new PluginIdentity(id, version));
         } catch (IOException e) {
-            throw new BuildException("Cannot read the manifest of " + entry.coordinates() + " (" + entry.path() + ")", e);
+            throw new BuildException("Cannot read the manifest of " + path, e);
         }
     }
 }

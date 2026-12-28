@@ -134,6 +134,11 @@ public final class PluginPackager {
         }
     }
 
+    /** Whether a jar or class directory is the plugin {@code pluginId}, or a module it carries. */
+    public static boolean isPartOf(Path path, String pluginId) {
+        return Classpath.identify(path).filter(p -> p.id().equals(pluginId)).isPresent();
+    }
+
     /** What travels in {@code lib/}, by entry name: libraries, and the modules that say they are the plugin itself. */
     private static Map<String, Path> libraries(PluginBuildRequest request, Classpath classpath) {
         Map<String, Path> libraries = new LinkedHashMap<>();
