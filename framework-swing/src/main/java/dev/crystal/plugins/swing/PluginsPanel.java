@@ -199,17 +199,12 @@ public class PluginsPanel extends JPanel {
         List<String> removed = new ArrayList<>();
         List<String> later = new ArrayList<>();
         List<String> errors = new ArrayList<>();
-        for (String id : ids) {
-            if (removed.contains(id) || plugins.plugins().stream().noneMatch(p -> p.id().equals(id))) {
-                continue; // went with a plugin it depended on
-            }
-            try {
-                PluginService.Removal removal = plugins.remove(id);
-                removed.addAll(removal.now());
-                later.addAll(removal.nextStart());
-            } catch (RuntimeException e) {
-                errors.add("Cannot remove " + id + ": " + e.getMessage());
-            }
+        try {
+            PluginService.Removal removal = plugins.remove(ids);
+            removed.addAll(removal.now());
+            later.addAll(removal.nextStart());
+        } catch (RuntimeException e) {
+            errors.add("Cannot remove " + String.join(", ", ids) + ": " + e.getMessage());
         }
         List<String> parts = new ArrayList<>();
         if (!removed.isEmpty()) {

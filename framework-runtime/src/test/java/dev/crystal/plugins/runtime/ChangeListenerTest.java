@@ -109,6 +109,37 @@ class ChangeListenerTest {
     private Window window;
 
     @Test
+    void severalAreRemovedInOneGo() throws Exception {
+        for (String id : List.of("csv", "pdf", "xls")) {
+            PluginJars.plugin(id, "1.0.0").withProcessor().source("acme." + id + ".Exporter", """
+                    package acme.%s;
+                    import dev.crystal.plugins.runtime.fixtures.ReportExporter;
+                    import java.util.List;
+                    public class Exporter implements ReportExporter {
+                        public String format() { return ""; }
+                        public String export(List<String> rows) { return ""; }
+                    }
+                    """.formatted(id)).buildInto(repo);
+        }
+        try (PluginService plugins = PluginService.builder().source(PluginSources.directory(repo)).build()) {
+            plugins.installAll();
+            plugins.start();
+            window = plugins.create(Window.class);
+            List<String> seen = new ArrayList<>();
+            plugins.onChange(() -> seen.add("changed"));
+            plugins.whenHeld(going -> {
+                seen.add("release " + going);
+                window = null;
+                return null;
+            });
+            assertEquals(java.util.Set.of("csv", "pdf", "xls"),
+                    java.util.Set.copyOf(plugins.remove(List.of("csv", "pdf", "xls")).now()));
+            assertEquals(List.of("release [csv, pdf, xls]", "changed"), seen);
+            assertEquals(List.of(), plugins.plugins());
+        }
+    }
+
+    @Test
     void removeAsksTheApplicationToLetGoBeforeDeferring() throws Exception {
         PluginJars.plugin("csv", "1.0.0").withProcessor().source("acme.csv.Exporter", """
                 package acme.csv;

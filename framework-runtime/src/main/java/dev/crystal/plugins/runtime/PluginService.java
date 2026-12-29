@@ -211,8 +211,13 @@ public final class PluginService implements AutoCloseable {
      * @throws IllegalArgumentException if {@code pluginId} is not loaded
      */
     public synchronized Removal remove(String pluginId) {
+        return remove(List.of(pluginId));
+    }
+
+    /** {@link #remove(String)} of several at once: the application lets go once, and hears of one change. */
+    public synchronized Removal remove(java.util.Collection<String> pluginIds) {
         checkOpen();
-        Set<String> going = going(pluginId);
+        Set<String> going = going(pluginIds);
         List<Runnable> afterwards = new ArrayList<>();
         if (!registry.holdersOutside(going).isEmpty() && !holdListeners.isEmpty()) {
             for (java.util.function.Function<Set<String>, Runnable> release : holdListeners) {
@@ -236,12 +241,11 @@ public final class PluginService implements AutoCloseable {
                 }
             }
         }
-        Removal removal;
-        if (registry.holdersOutside(going).isEmpty()) {
-            removal = new Removal(uninstall(pluginId).stream().map(PluginInfo::id).toList(), List.of());
-        } else {
-            removal = new Removal(List.of(), uninstallOnNextStart(pluginId));
-        }
+        List<String> free = registry.holdersOutside(going).isEmpty() ? List.copyOf(pluginIds)
+                : pluginIds.stream().filter(id -> heldBy(id).isEmpty()).toList();
+        List<String> now = free.isEmpty() ? List.of() : uninstall(free).stream().map(PluginInfo::id).toList();
+        Set<String> held = new java.util.LinkedHashSet<>();
+        pluginIds.stream().filter(id -> !now.contains(id)).forEach(id -> held.addAll(uninstallOnNextStart(id)));
         for (Runnable after : afterwards) {
             try {
                 after.run();
@@ -249,7 +253,8 @@ public final class PluginService implements AutoCloseable {
                 log.error("Plugin hold listener's follow-up failed", e);
             }
         }
-        return removal;
+        held.retainAll(pendingRemovals());
+        return new Removal(now, List.copyOf(held));
     }
 
     private void unloading(List<String> leavesFirst) {
@@ -518,9 +523,13 @@ public final class PluginService implements AutoCloseable {
      * @throws PluginRetainedException  if a removed plugin is still held from outside
      */
     public synchronized List<PluginInfo> uninstall(String pluginId) {
+        return uninstall(List.of(pluginId));
+    }
+
+    private List<PluginInfo> uninstall(java.util.Collection<String> pluginIds) {
         checkOpen();
-        List<String> leavesFirst = withDependents(pluginId);
-        List<String> holders = registry.holdersOutside(going(pluginId));
+        List<String> leavesFirst = withDependents(pluginIds);
+        List<String> holders = registry.holdersOutside(going(pluginIds));
         if (!holders.isEmpty()) {
             throw new PluginRetainedException(leavesFirst, holders);
         }
@@ -548,12 +557,12 @@ public final class PluginService implements AutoCloseable {
      * @throws IllegalArgumentException if {@code pluginId} is not loaded
      */
     public List<String> heldBy(String pluginId) {
-        return registry.holdersOutside(going(pluginId));
+        return registry.holdersOutside(going(List.of(pluginId)));
     }
 
     /** What {@link #uninstall} unloads: the plugin, what depends on it, and what has something only with them. */
-    private Set<String> going(String pluginId) {
-        List<String> leavesFirst = withDependents(pluginId);
+    private Set<String> going(java.util.Collection<String> pluginIds) {
+        List<String> leavesFirst = withDependents(pluginIds);
         Set<String> going = new java.util.HashSet<>(leavesFirst);
         going.addAll(manager.optionalDependents(leavesFirst));
         return going;
@@ -599,6 +608,10 @@ public final class PluginService implements AutoCloseable {
         Set<String> installed = installer.installedIds();
         return manager.getPlugins().stream().map(PluginWrapper::getPluginId)
                 .filter(id -> !installed.contains(id)).collect(Collectors.toCollection(java.util.TreeSet::new));
+    }
+
+    private List<String> withDependents(java.util.Collection<String> pluginIds) {
+        return pluginIds.stream().flatMap(id -> withDependents(id).stream()).distinct().toList();
     }
 
     private List<String> withDependents(String pluginId) {
