@@ -22,7 +22,8 @@ import java.util.jar.Manifest;
  *
  * <p>Done after the jar is built instead of configuring the jar plugin, so the author's
  * {@code maven-jar-plugin} setup (if any) stays untouched. The manifest is written first, as
- * {@link java.util.jar.JarInputStream} requires. Entry timestamps are preserved, so reproducible builds
+ * {@link java.util.jar.JarInputStream} requires, and the metadata next, so that asking a jar what it is does not read
+ * all of it. Entry timestamps are preserved, so reproducible builds
  * stay reproducible.
  */
 final class PluginJarFinisher {
@@ -67,6 +68,9 @@ final class PluginJarFinisher {
             try (OutputStream raw = Files.newOutputStream(tmp); JarOutputStream out = new JarOutputStream(raw)) {
                 putDirectory(out, "META-INF/", time);
                 put(out, MANIFEST, time, manifestBytes(manifest));
+                for (Map.Entry<String, String> entry : written.entrySet()) {
+                    put(out, entry.getKey(), time, entry.getValue().getBytes(StandardCharsets.UTF_8));
+                }
 
                 Enumeration<JarEntry> entries = in.entries();
                 while (entries.hasMoreElements()) {
@@ -83,9 +87,6 @@ final class PluginJarFinisher {
                         data.transferTo(out);
                     }
                     out.closeEntry();
-                }
-                for (Map.Entry<String, String> entry : written.entrySet()) {
-                    put(out, entry.getKey(), time, entry.getValue().getBytes(StandardCharsets.UTF_8));
                 }
                 if (!libraries.isEmpty()) {
                     putDirectory(out, "lib/", time);

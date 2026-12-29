@@ -51,7 +51,8 @@ class PluginJarFinisherTest {
             for (JarEntry e; (e = in.getNextJarEntry()) != null; ) {
                 names.add(e.getName());
             }
-            assertTrue(names.contains("p/A.class"));
+            assertEquals(List.of("META-INF/plugin-metadata.json", "p/A.class"), names,
+                    "whoever asks a plugin what it is reads its jar up to there");
         }
         assertEquals("{\"format\":1,\"id\":\"p\"}\n", PluginJarFinisher.read(jar, "META-INF/plugin-metadata.json"));
     }
