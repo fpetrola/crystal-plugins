@@ -443,8 +443,8 @@ public final class PluginService implements AutoCloseable {
     /**
      * Installs {@code pluginId} from the {@link PluginSource}, together with the dependencies it lacks, and
      * starts them now: when this method returns, their role implementations are in every {@link #roles} view.
-     * The plugins already running are not touched, but for one with something {@code @OnlyWith} them: it is loaded
-     * again to offer it, or offers it from the next start if something holds it.
+     * The plugins already running are not touched: one with something {@code @OnlyWith} them goes on as it was, and
+     * offers that too.
      *
      * <p>Dependencies come from the jars' own {@code Plugin-Dependencies}; each jar is downloaded once and
      * verified by SHA-256. A plugin already installed keeps its version, and a running plugin is never
@@ -490,13 +490,7 @@ public final class PluginService implements AutoCloseable {
                 manager.startPlugin(artifact.id());
             }
         }
-        List<String> offerMore = manager.optionalDependents(plan.stream().map(PluginArtifact::id).toList());
-        if (registry.holdersOutside(Set.copyOf(offerMore)).isEmpty()) {
-            unload(offerMore);
-            loadAgain(offerMore);
-        } else {
-            log.info("{} offer what is only with '{}' from the next start: something holds them", offerMore, pluginId);
-        }
+        manager.offerMoreWith(plan.stream().map(PluginArtifact::id).toList());
         changed();
         List<PluginInfo> all = plugins();
         return plan.stream()

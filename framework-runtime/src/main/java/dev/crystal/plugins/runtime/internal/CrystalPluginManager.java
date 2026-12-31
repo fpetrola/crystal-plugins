@@ -106,6 +106,21 @@ public final class CrystalPluginManager extends DefaultPluginManager {
         return List.copyOf(order);
     }
 
+    /** What each plugin that is running has only with one of {@code arrived}, offered beside what it already does. */
+    public void offerMoreWith(java.util.Collection<String> arrived) {
+        for (PluginWrapper plugin : List.copyOf(getStartedPlugins())) {
+            if (plugin.getPlugin() instanceof RolePlugin && !arrived.contains(plugin.getPluginId())
+                    && plugin.getDescriptor().getDependencies().stream().anyMatch(dependency ->
+                    dependency.isOptional() && arrived.contains(dependency.getPluginId()))) {
+                try {
+                    scopes.offerMore(plugin);
+                } catch (RuntimeException | LinkageError e) {
+                    log.error("Plugin '{}' goes on without what it has with {}", plugin.getPluginId(), arrived, e);
+                }
+            }
+        }
+    }
+
     /**
      * The plugin's extensions, without those {@code @OnlyWith} a plugin that is not loaded, and without those of a
      * carried library whose copy is the application's ({@link LibrariesPluginLoader}): they are not the plugin's.

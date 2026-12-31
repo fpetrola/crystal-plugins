@@ -1,6 +1,8 @@
 package dev.crystal.plugins.runtime;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.util.Set;
@@ -80,6 +82,24 @@ class OnlyWithTest {
             plugins.uninstall("csv");
             assertEquals(Set.of("printer"), ids(plugins));
             assertEquals(Set.of("printer"), names(devices));
+        }
+    }
+
+    @Test
+    void whatWasAlreadyThereIsNotTouchedWhenItComes() {
+        printerOnlyInPartWithCsv();
+        try (PluginService plugins = service()) {
+            plugins.start();
+            plugins.install("printer");
+            Set<Peripheral> devices = plugins.roles(Peripheral.class);
+            Peripheral printer = devices.iterator().next();
+            Peripheral[] held = plugins.building(() -> plugins.snapshot(Peripheral.class).toArray(Peripheral[]::new));
+
+            plugins.install("csv");
+
+            assertEquals(Set.of("printer", "printer to csv"), names(devices));
+            assertTrue(devices.contains(printer));
+            assertSame(printer, held[0]);
         }
     }
 

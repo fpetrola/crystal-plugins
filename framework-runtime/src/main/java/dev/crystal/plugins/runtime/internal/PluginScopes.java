@@ -9,6 +9,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 import org.pf4j.PluginDependency;
 import org.pf4j.PluginRuntimeException;
@@ -48,7 +49,19 @@ public final class PluginScopes {
 
     private static final Logger log = LoggerFactory.getLogger(PluginScopes.class);
 
-    private record Scope(Injector injector, List<Object> instances) {
+    /** @param injectors one for what it offered on starting, first, and one for each lot it offered later */
+    private record Scope(List<Injector> injectors, List<Object> instances) {
+
+        static final Scope EMPTY = new Scope(List.of(), List.of());
+
+        Scope and(Injector injector, List<Object> more) {
+            return new Scope(Stream.concat(injectors.stream(), Stream.of(injector)).toList(),
+                    Stream.concat(instances.stream(), more.stream()).toList());
+        }
+
+        boolean has(String className) {
+            return instances.stream().anyMatch(instance -> instance.getClass().getName().equals(className));
+        }
     }
 
     private final Module host;
@@ -78,12 +91,25 @@ public final class PluginScopes {
     }
 
     void activate(PluginWrapper plugin) {
+        refuseIfActive(plugin.getPluginId());
+        offerMore(plugin);
+    }
+
+    /**
+     * Activates what the plugin offers and has not activated yet: all of it when it starts, and what is
+     * {@code @OnlyWith} another when that one comes, which nests in what the plugin already built.
+     */
+    public void offerMore(PluginWrapper plugin) {
         String id = plugin.getPluginId();
         ClassLoader loader = plugin.getPluginClassLoader();
+        Scope running = scopes.getOrDefault(id, Scope.EMPTY);
 
         List<Class<?>> implementations = new ArrayList<>();
         // PF4J keeps the index in a HashSet; sort so activation order is reproducible.
         for (String className : new TreeSet<>(extensionClassNames.apply(id))) {
+            if (running.has(className)) {
+                continue;
+            }
             Class<?> type;
             try {
                 type = loader.loadClass(className);
@@ -99,7 +125,8 @@ public final class PluginScopes {
             implementations.add(type);
         }
 
-        activate(id, plugin.getDescriptor().getVersion(), implementations, enclosing(plugin));
+        activate(id, plugin.getDescriptor().getVersion(), implementations,
+                Stream.concat(running.injectors().stream(), enclosing(plugin).stream()).toList());
     }
 
     /**
@@ -118,6 +145,7 @@ public final class PluginScopes {
             }
         }
         if (!implementations.isEmpty()) {
+            refuseIfActive(id);
             activate(id, version, List.copyOf(implementations), List.of());
         }
     }
@@ -127,11 +155,14 @@ public final class PluginScopes {
         deactivate(id, null);
     }
 
-    private void activate(String id, String version, List<Class<?>> implementations, List<Injector> parents) {
+    private void refuseIfActive(String id) {
         if (scopes.containsKey(id)) {
             throw new PluginRuntimeException("'{}' is already active (the application's own implementations use"
                     + " the id 'application')", id);
         }
+    }
+
+    private void activate(String id, String version, List<Class<?>> implementations, List<Injector> parents) {
         RoleRegistry.Built<Injector> built = registry.build(() -> {
             // Singletons are eager (production stage): they are all built, and their fixed references recorded, here.
             Injector own = Guice.createInjector(Stage.PRODUCTION, host,
@@ -166,7 +197,7 @@ public final class PluginScopes {
             }
         }
 
-        scopes.put(id, new Scope(injector, instances));
+        scopes.put(id, scopes.getOrDefault(id, Scope.EMPTY).and(injector, instances));
         registry.publish(contributions);
         log.debug("Plugin '{}' active with {} role implementation(s)", id, instances.size());
     }
@@ -203,7 +234,8 @@ public final class PluginScopes {
                 }
             }
         }
-        return family.stream().skip(1).map(parent -> scopes.get(parent.getPluginId()).injector()).toList();
+        return family.stream().skip(1).flatMap(parent -> scopes.get(parent.getPluginId()).injectors().stream())
+                .toList();
     }
 
     /**
